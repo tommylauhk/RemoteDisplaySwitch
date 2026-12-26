@@ -11,6 +11,7 @@ struct Snapshot: Equatable {
   var saved = false
   var canEnable = false
   var canRestore = false
+  var retry = false
   var language = Language.current
   var seconds = delay()
 }
@@ -120,8 +121,11 @@ struct Dashboard: View {
       HStack {
         Button(tr("Display settings…", "顯示器設定…")) { owner.settings() }
         Spacer()
-        Button(tr("Restore and skip this session", "恢復雙螢幕並略過本次連線")) { owner.restoreNow() }
-          .disabled(!v.canRestore).buttonStyle(.borderedProminent)
+        Button(
+          v.retry
+            ? tr("Retry restore", "重試恢復") : tr("Restore and skip this session", "恢復雙螢幕並略過本次連線")
+        ) { owner.restoreNow() }
+        .disabled(!v.canRestore).buttonStyle(.borderedProminent)
       }
       Text(
         tr(
@@ -188,17 +192,20 @@ extension Monitor: NSApplicationDelegate {
   func updateWindow(_ active: Bool?) {
     let current = pair()
     windowPair = current
-    let p = disabled ?? restoring ?? current
+    let p = canReplaceMissing ? current : disabled ?? restoring ?? current
     let state = Snapshot(
       status: status, main: p.map { label($0.main) } ?? label(CGMainDisplayID()),
       secondary: p.map {
-        (disabled != nil || restoring != nil)
+        (disabled != nil || restoring != nil) && !canReplaceMissing
           ? prefs.string(forKey: "otherName") ?? tr("Secondary", "副螢幕") : label($0.other)
       } ?? tr("No eligible display", "沒有可用的副螢幕"),
-      active: active == true, suspended: disabled.map { CGDisplayIsActive($0.other) == 0 } ?? false,
+      active: active == true,
+      suspended: canReplaceMissing
+        ? false : (disabled ?? restoring).map { CGDisplayIsActive($0.other) == 0 } ?? false,
       selected: p?.selected == true, saved: prefs.string(forKey: "keep") != nil,
-      canEnable: current != nil && symbol != nil && disabled == nil && deadline == nil,
-      canRestore: session.inSession && !session.bypass, language: Language.current, seconds: delay()
+      canEnable: current != nil && symbol != nil && disabled == nil
+        && (recovery == nil || canReplaceMissing),
+      canRestore: canRestore, retry: needsHelp, language: Language.current, seconds: delay()
     )
     if state != model.value { model.value = state }
   }

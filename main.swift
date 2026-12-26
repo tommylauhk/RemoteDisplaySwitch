@@ -53,11 +53,26 @@ func key(_ id: UInt32) -> String? {
   guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
   return CFUUIDCreateString(nil, uuid) as String
 }
-struct Pair {
+struct Hardware: Codable, Equatable {
+  let vendor: UInt32
+  let model: UInt32
+  let serial: UInt32
+  init(_ id: UInt32) {
+    vendor = CGDisplayVendorNumber(id)
+    model = CGDisplayModelNumber(id)
+    serial = CGDisplaySerialNumber(id)
+  }
+  func matches(_ other: Hardware) -> Bool {
+    vendor != 0 && model != 0 && vendor == other.vendor && model == other.model
+      && (serial == 0 || other.serial == 0 || serial == other.serial)
+  }
+}
+struct Pair: Codable {
   let main: UInt32
   let other: UInt32
   let keep: String
   let hide: String
+  var hardware: Hardware? = nil
   var selected: Bool {
     prefs.string(forKey: "keep") == keep && prefs.string(forKey: "hide") == hide
   }
@@ -85,7 +100,7 @@ func pair() -> Pair? {
   guard let other = eligible(active, main, active.contains { CGDisplayIsInMirrorSet($0) != 0 }),
     let keep = key(main), let hide = key(other), keep != hide
   else { return nil }
-  return Pair(main: main, other: other, keep: keep, hide: hide)
+  return Pair(main: main, other: other, keep: keep, hide: hide, hardware: Hardware(other))
 }
 func label(_ id: UInt32) -> String {
   let screen = NSScreen.screens.first {
@@ -103,7 +118,35 @@ struct Attempts {
     return true
   }
 }
+// A restore is complete when the original secondary is active, even after a
+// display ID change or when additional displays are connected.
+struct Recovery {
+  let original: Pair
+  var tries = 0
+  var next: Double = 0
+  var needsHelp = false
+  enum Step: Equatable { case complete, wait, enable, prompt }
+  mutating func step(
+    now: Double, active: [String]?, identity: String?, hardwareMatches: Bool = false
+  ) -> Step {
+    if active?.contains(original.hide) == true { return .complete }
+    guard !needsHelp, now >= next else { return .wait }
+    if tries >= 3 || (identity != nil && identity != original.hide) {
+      needsHelp = true
+      return .prompt
+    }
+    tries += 1
+    next = now + 6
+    // macOS can hide the UUID while a display is suspended. Only enable the
+    // original ID when its hardware still matches, then verify the active UUID.
+    guard active != nil, identity == original.hide || (identity == nil && hardwareMatches) else {
+      return .wait
+    }
+    return .enable
+  }
+}
 struct Session {
+  var canSkip: Bool { inSession && !bypass }
   var inSession = false
   var ended: Double?
   var bypass = false
@@ -170,6 +213,26 @@ if args.contains("--test") {
   precondition(!original.restored(by: nil))
   precondition(!original.restored(by: Pair(main: 1, other: 2, keep: "A", hide: "C")))
   precondition(original.restored(by: Pair(main: 3, other: 4, keep: "A", hide: "B")))
+  var offline = Recovery(original: original)
+  precondition(offline.step(now: 0, active: ["A"], identity: nil, hardwareMatches: true) == .enable)
+  precondition(offline.step(now: 6, active: ["A"], identity: "C", hardwareMatches: true) == .prompt)
+  var lost = Recovery(original: original)
+  precondition(lost.step(now: 0, active: nil, identity: "B") == .wait)
+  precondition(lost.step(now: 6, active: ["A"], identity: "B") == .enable)
+  var recovery = Recovery(original: original)
+  precondition(recovery.step(now: 0, active: ["A"], identity: "B") == .enable)
+  precondition(recovery.step(now: 2, active: ["A"], identity: "B") == .wait)
+  precondition(recovery.step(now: 6, active: ["A", "C"], identity: "B") == .enable)
+  precondition(recovery.step(now: 8, active: ["A", "C", "B"], identity: nil) == .complete)
+  var missing = Recovery(original: original)
+  for time in [0.0, 6, 12] {
+    precondition(missing.step(now: time, active: ["A"], identity: nil) == .wait)
+  }
+  precondition(missing.step(now: 18, active: ["A"], identity: nil) == .prompt)
+  precondition(missing.step(now: 20, active: ["A"], identity: nil) == .wait)
+  precondition(missing.step(now: 24, active: ["B"], identity: nil) == .complete)
+  var replaced = Recovery(original: original)
+  precondition(replaced.step(now: 0, active: ["A", "C"], identity: "C") == .prompt)
   var retry = Attempts()
   precondition(
     retry.begin(0) && !retry.begin(2) && retry.begin(4) && retry.begin(8) && !retry.begin(20))
@@ -242,8 +305,14 @@ final class Monitor: NSObject, NSMenuDelegate {
   var session = Session(skipping: prefs.bool(forKey: "skipSession"))
   var disabled: Pair?
   var attempts = Attempts()
-  var restoring: Pair?
-  var deadline: Double?
+  var recovery: Recovery?
+  var restoring: Pair? { recovery?.original }
+  var needsHelp: Bool { recovery?.needsHelp == true }
+  var canReplaceMissing: Bool { needsHelp && pair()?.selected == false }
+  var canRestore: Bool { needsHelp || (session.canSkip && recovery == nil) }
+  var restoreTitle: String {
+    needsHelp ? tr("Retry restore", "重試恢復") : tr("Restore and skip this session", "恢復雙螢幕並略過本次連線")
+  }
   var timer: Timer?
   var status = ""
   var shown: Pair?
@@ -253,6 +322,17 @@ final class Monitor: NSObject, NSMenuDelegate {
   override init() {
     super.init()
     #if !MENU_TEST
+      if let data = prefs.data(forKey: "pendingSecondary"),
+        let saved = try? JSONDecoder().decode(Pair.self, from: data)
+      {
+        if saved.selected && remote() == true && key(CGMainDisplayID()) == saved.keep
+          && !session.bypass && CGDisplayIsActive(saved.other) == 0
+        {
+          disabled = saved
+        } else {
+          recovery = Recovery(original: saved)
+        }
+      }
       prefs.set(Int(getpid()), forKey: "monitorPID")
       prefs.removeObject(forKey: "monitorState")
       item.button?.image = NSImage(
@@ -280,13 +360,13 @@ final class Monitor: NSObject, NSMenuDelegate {
       shown = pair()
     #endif
     let saved = prefs.string(forKey: "keep") != nil
-    if let p = disabled ?? shown {
+    if let p = (canReplaceMissing ? shown : disabled ?? restoring ?? shown) {
       add(tr("Keep main · ", "保留主螢幕 · ") + label(p.main))
       add(
         tr("Suspend · ", "暫停 · ")
-          + (disabled == nil
+          + ((disabled == nil && restoring == nil) || canReplaceMissing
             ? label(p.other) : prefs.string(forKey: "otherName") ?? tr("Secondary", "副螢幕")))
-      if disabled == nil && !p.selected && symbol != nil && deadline == nil {
+      if disabled == nil && !p.selected && symbol != nil && (recovery == nil || canReplaceMissing) {
         add(
           saved
             ? tr("Replace saved pair with these displays", "以目前的螢幕取代已儲存的組合")
@@ -297,7 +377,7 @@ final class Monitor: NSObject, NSMenuDelegate {
     }
     if saved {
       add(
-        (disabled ?? shown)?.selected == true
+        (canReplaceMissing ? shown : disabled ?? restoring ?? shown)?.selected == true
           ? tr("Disable automatic switching", "關閉自動切換") : tr("Forget saved pair", "移除已儲存的螢幕組合"),
         #selector(disable))
     }
@@ -327,8 +407,8 @@ final class Monitor: NSObject, NSMenuDelegate {
     menu.addItem(languages)
     menu.addItem(.separator())
     add(
-      tr("Restore and skip this session", "恢復雙螢幕並略過本次連線"),
-      session.inSession ? #selector(restoreNow) : nil)
+      restoreTitle,
+      canRestore ? #selector(restoreNow) : nil)
     add(tr("Open Displays settings…", "開啟顯示器設定…"), #selector(settings))
   }
   @objc func selectLanguage(_ sender: NSMenuItem) {
@@ -352,9 +432,13 @@ final class Monitor: NSObject, NSMenuDelegate {
     refreshStatus(remote())
   }
   @objc func enable() {
-    guard let p = pair(), shown?.keep == p.keep, shown?.hide == p.hide, disabled == nil else {
+    guard let p = pair(), shown?.keep == p.keep, shown?.hide == p.hide, disabled == nil,
+      recovery == nil || canReplaceMissing
+    else {
       return
     }
+    recovery = nil
+    prefs.removeObject(forKey: "pendingSecondary")
     p.save()
     attempts = Attempts()
     tick()
@@ -365,6 +449,12 @@ final class Monitor: NSObject, NSMenuDelegate {
     tick()
   }
   @objc func restoreNow() {
+    guard canRestore else { return }
+    if needsHelp, let original = restoring {
+      recovery = Recovery(original: original)
+      tick()
+      return
+    }
     persistSkip()
     restore()
     tick()
@@ -375,23 +465,51 @@ final class Monitor: NSObject, NSMenuDelegate {
     prefs.set(true, forKey: "skipSession")
     if !prefs.synchronize() { report("Could not persist session override") }
   }
-  func fallback() -> Never {
-    persistSkip()
-    report("Restoration unverified. Reverting app configuration and pausing switching.")
-    exit(1)
-  }
   func restore() {
     guard let p = disabled else { return }
-    if CGDisplayIsActive(p.other) == 0 {
-      if let current = key(p.other), current != p.hide { fallback() }
-      guard toggle(p.other, true) else {
-        fallback()
-      }
-    }
-    report("Restore requested")
-    restoring = p
     disabled = nil
-    deadline = ProcessInfo.processInfo.systemUptime + 6
+    recovery = Recovery(original: p)
+    report("Restore requested")
+  }
+  func checkRestore(_ now: Double) {
+    guard let original = restoring else { return }
+    let active = activeIDs()?.compactMap(key)
+    let id = original.other
+    let hardwareMatches = original.hardware?.matches(Hardware(id)) == true
+    switch recovery?.step(
+      now: now, active: active, identity: key(id), hardwareMatches: hardwareMatches)
+    {
+    case .complete:
+      recovery = nil
+      prefs.removeObject(forKey: "pendingSecondary")
+      report("Original secondary display active")
+    case .enable:
+      let current = key(id)
+      if CGDisplayIsActive(id) == 0
+        && (current == original.hide || (current == nil && hardwareMatches))
+      {
+        if !toggle(id, true) { report("Restore request failed") }
+      }
+    case .prompt:
+      report("Recovery pending. Monitoring remains active.")
+      if session.inSession && !session.bypass { persistSkip() }
+      #if !MENU_TEST
+        openWindow()
+      #endif
+    default: break
+    }
+  }
+  func requestSuspend(_ p: Pair, now: Double) {
+    guard p.selected, attempts.begin(now) else { return }
+    prefs.set(label(p.other), forKey: "otherName")
+    if toggle(p.other, false) {
+      disabled = p
+      prefs.set(try? JSONEncoder().encode(p), forKey: "pendingSecondary")
+      prefs.synchronize()
+      report("Suspension requested")
+    } else {
+      report("Switch failed")
+    }
   }
   func tick() {
     let now = ProcessInfo.processInfo.systemUptime
@@ -402,32 +520,29 @@ final class Monitor: NSObject, NSMenuDelegate {
       prefs.removeObject(forKey: "skipSession")
       prefs.synchronize()
     }
-    if let until = deadline, now >= until {
-      deadline = nil
-      guard restoring?.restored(by: pair()) == true else { fallback() }
-      restoring = nil
-      report("Dual displays verified")
-    }
     if let p = disabled {
-      if !wanted || !p.selected || key(CGMainDisplayID()) != p.keep { restore() }
-    } else if active == true && wanted && deadline == nil && symbol != nil,
-      let p = pair(), p.selected, attempts.begin(now)
-    {
-      prefs.set(label(p.other), forKey: "otherName")
-      if toggle(p.other, false) {
-        disabled = p
-        report("Secondary display suspended")
-      } else {
-        report("Switch failed")
+      if !wanted || !p.selected || key(CGMainDisplayID()) != p.keep {
+        restore()
+      } else if active == true, now >= attempts.next, let current = pair(), p.restored(by: current)
+      {
+        // The OS accepted the request, but the secondary is active again.
+        disabled = nil
+        prefs.removeObject(forKey: "pendingSecondary")
+        requestSuspend(current, now: now)
       }
+    } else if active == true && wanted && recovery == nil && symbol != nil, let p = pair() {
+      requestSuspend(p, now: now)
     }
+    checkRestore(now)
     if !session.inSession { attempts = Attempts() }
     refreshStatus(active)
   }
   func refreshStatus(_ active: Bool?) {
     if symbol == nil {
       status = tr("Display API unavailable", "顯示器介面不可用")
-    } else if deadline != nil {
+    } else if needsHelp {
+      status = tr("Reconnect the secondary display, then retry", "請重新連接副螢幕，然後重試")
+    } else if recovery != nil {
       status = tr("Restoring displays", "恢復雙螢幕中")
     } else if session.bypass {
       status = tr("Skipping this session", "本次連線已暫停切換")
@@ -505,6 +620,12 @@ let monitor = Monitor()
     precondition(menu.item(withTitle: "Replace saved pair with these displays") != nil)
   }
   monitor.persistSkip()
+  monitor.session.inSession = true
+  monitor.menuNeedsUpdate(menu)
+  precondition(!monitor.canRestore && menu.item(withTitle: monitor.restoreTitle)?.action == nil)
+  monitor.recovery = Recovery(original: monitor.shown!, needsHelp: true)
+  monitor.menuNeedsUpdate(menu)
+  precondition(monitor.canRestore && menu.item(withTitle: "Retry restore")?.action != nil)
   let restarted = Monitor()
   precondition(restarted.session.bypass)
   print("Menu and restart tests passed")

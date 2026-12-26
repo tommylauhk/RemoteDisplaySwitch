@@ -1,24 +1,36 @@
-RemoteDisplaySwitch   /   macOS 13+   /   Apple silicon + Intel
+RemoteDisplaySwitch 0.2.1  /  macOS 13+  /  Apple silicon + Intel
 
-Drag RemoteDisplaySwitch into Applications, eject the disk image, then open
-the app from Applications. Check the two display names before enabling
-Automatic switching. The main display stays visible.
+Disconnect Chrome Remote Desktop before installing or updating.
+Both editions retain and share settings. To forget an old pair, disable
+automatic switching before quitting. If you previously used the source
+installer, uninstall that version first.
 
-Optional: add the app to System Settings > General > Login Items to open it
-at login. To uninstall the DMG version, quit the app, remove its login item
-if added, and move the app to the Trash.
+1. Quit the old app with Command-Q.
+2. Drag RemoteDisplaySwitch to Applications. Choose Replace for an update.
+3. Eject this disk image. Open the installed app and check the displays.
+4. Enable Automatic switching if needed. The main display stays visible.
 
-This experimental build is ad hoc signed and has not been notarized by
-Apple. macOS may block it. Follow your organization's security policy.
+To launch at login, add the app in System Settings > General > Login Items.
+To remove it, quit, remove the login item and move the app to the Trash.
+If the secondary stays dark, reconnect it and choose Retry restore.
+
+This disk image is unsigned. The app is ad hoc signed, without Developer ID
+or Apple notarization. macOS may block it. Follow your organization's policy.
 https://support.apple.com/en-us/102445
 
 繁體中文
 
-將 RemoteDisplaySwitch 拖至「應用程式」資料夾，退出磁碟映像檔，再從
-「應用程式」開啟。請先核對兩個螢幕的名稱，再開啟「自動切換」。
-遠端連線期間，主螢幕仍會顯示畫面。
+安裝或更新前請先中斷遠端連線。兩個版本共用設定，重新安裝後仍會保留。
+若要清除原有螢幕組合，請先關閉自動切換。若曾從原始碼安裝，請先移除該版本。
 
-如需登入時自動啟動，可前往「系統設定」>「一般」>「登入項目」加入程式。
-如需移除 DMG 版本，請先結束程式，移除已加入的登入項目，再將應用程式移至垃圾桶。
+1. 按 ⌘Q 結束舊版程式。
+2. 將 RemoteDisplaySwitch 拖至「應用程式」資料夾。更新時請選擇「取代」。
+3. 退出磁碟映像檔，開啟已安裝的程式，核對兩個螢幕的名稱。
+4. 按需要開啟「自動切換」。遠端連線期間，主螢幕仍會顯示畫面。
 
-此測試版本僅在本機簽署，未經 Apple 公證，macOS 可能會阻止程式啟動。
+如需登入時自動啟動，請前往「系統設定」>「一般」>「登入項目」加入程式。
+如需移除，請結束程式、移除登入項目，再將程式移至垃圾桶。
+若副螢幕未能恢復，請重新連接原有副螢幕，再按「重試恢復」。
+
+磁碟映像檔未簽署。內含的 App 僅在本機簽署，未使用 Developer ID 簽署，
+亦未經 Apple 公證，macOS 可能會阻止啟動。
