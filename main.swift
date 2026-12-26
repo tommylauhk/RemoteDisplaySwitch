@@ -3,11 +3,11 @@ import Darwin
 import IOKit.pwr_mgt
 
 let kit = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
-typealias Toggle = @convention(c) (CGDisplayConfigRef, UInt32, Int32) -> Int32
+typealias ToggleFunction = @convention(c) (CGDisplayConfigRef, UInt32, Int32) -> Int32
 let symbol = dlsym(kit, "CGSConfigureDisplayEnabled")
 func toggle(_ id: UInt32, _ on: Bool) -> Bool {
   guard let symbol else { return false }
-  let apply = unsafeBitCast(symbol, to: Toggle.self)
+  let apply = unsafeBitCast(symbol, to: ToggleFunction.self)
   var ref: CGDisplayConfigRef?
   guard CGBeginDisplayConfiguration(&ref) == .success, let ref else { return false }
   guard apply(ref, id, on ? 1 : 0) == 0 else {
@@ -20,6 +20,12 @@ func toggle(_ id: UInt32, _ on: Bool) -> Bool {
 func matches(_ process: String, _ name: String) -> Bool {
   process.hasPrefix("remoting_me2me_") && name == "Remoting session is active"
 }
+func validLevel(_ value: Any?) -> Bool {
+  guard let level = value as? NSNumber, CFGetTypeID(level) != CFBooleanGetTypeID() else {
+    return false
+  }
+  return level.doubleValue > 0
+}
 func remote() -> Bool? {
   var p: Unmanaged<CFDictionary>?
   guard IOPMCopyAssertionsByProcess(&p) == 0,
@@ -27,11 +33,17 @@ func remote() -> Bool? {
   else { return nil }
   return rows.values.joined().contains {
     matches($0["Process Name"] as? String ?? "", $0["AssertName"] as? String ?? "")
-      && ($0["AssertLevel"] as? NSNumber)?.intValue != 0
+      && validLevel($0["AssertLevel"])
   }
 }
 
-let prefs = UserDefaults(suiteName: "io.github.tommylauhk.RemoteDisplaySwitch")!
+#if MENU_TEST
+  let suite = "RemoteDisplaySwitch.Tests." + UUID().uuidString
+#else
+  let suite = "io.github.tommylauhk.RemoteDisplaySwitch"
+#endif
+let prefs =
+  Bundle.main.bundleIdentifier == suite ? UserDefaults.standard : UserDefaults(suiteName: suite)!
 let delays = [0, 5, 15, 30, 60]
 func delay() -> Int {
   let n = prefs.object(forKey: "delay") as? Int ?? 15
@@ -49,6 +61,9 @@ struct Pair {
   var selected: Bool {
     prefs.string(forKey: "keep") == keep && prefs.string(forKey: "hide") == hide
   }
+  func restored(by current: Pair?) -> Bool {
+    current?.keep == keep && current?.hide == hide
+  }
   func save() {
     prefs.set(keep, forKey: "keep")
     prefs.set(hide, forKey: "hide")
@@ -58,12 +73,15 @@ func eligible(_ ids: [UInt32], _ main: UInt32, _ mirrored: Bool) -> UInt32? {
   guard ids.count == 2, ids.contains(main), !mirrored else { return nil }
   return ids.first { $0 != main }
 }
-func pair() -> Pair? {
+func activeIDs() -> [UInt32]? {
   var ids = [UInt32](repeating: 0, count: 16)
   var n: UInt32 = 0
   guard CGGetActiveDisplayList(16, &ids, &n) == .success else { return nil }
+  return Array(ids.prefix(Int(n)))
+}
+func pair() -> Pair? {
+  guard let active = activeIDs() else { return nil }
   let main = CGMainDisplayID()
-  let active = Array(ids.prefix(Int(n)))
   guard let other = eligible(active, main, active.contains { CGDisplayIsInMirrorSet($0) != 0 }),
     let keep = key(main), let hide = key(other), keep != hide
   else { return nil }
@@ -75,11 +93,40 @@ func label(_ id: UInt32) -> String {
   }
   return (screen?.localizedName ?? "Display") + " (#" + String(id) + ")"
 }
+struct Attempts {
+  var count = 0
+  var next: Double = 0
+  mutating func begin(_ now: Double) -> Bool {
+    guard count < 3, now >= next else { return false }
+    count += 1
+    next = now + 4
+    return true
+  }
+}
 struct Session {
   var inSession = false
   var ended: Double?
   var bypass = false
+  var confirmedOff: Double?
+  init(skipping: Bool = false) {
+    bypass = skipping
+    inSession = skipping
+  }
   mutating func update(_ active: Bool?, _ now: Double, grace: Double = 15) -> Bool {
+    // Unknown samples may trigger a safe restore, but never clear a manual override.
+    if bypass {
+      if active == false {
+        if confirmedOff == nil { confirmedOff = now }
+        if now - (confirmedOff ?? now) >= grace {
+          bypass = false
+          inSession = false
+          ended = nil
+        }
+      } else {
+        confirmedOff = nil
+      }
+      return false
+    }
     if active == true {
       inSession = true
       ended = nil
@@ -116,6 +163,21 @@ func tr(_ en: String, _ tc: String) -> String {
   Language.current.usesChinese(Locale.preferredLanguages.first ?? "en") ? tc : en
 }
 if args.contains("--test") {
+  precondition(
+    validLevel(255) && !validLevel(0) && !validLevel(nil) && !validLevel("255") && !validLevel(true)
+  )
+  let original = Pair(main: 1, other: 2, keep: "A", hide: "B")
+  precondition(!original.restored(by: nil))
+  precondition(!original.restored(by: Pair(main: 1, other: 2, keep: "A", hide: "C")))
+  precondition(original.restored(by: Pair(main: 3, other: 4, keep: "A", hide: "B")))
+  var retry = Attempts()
+  precondition(
+    retry.begin(0) && !retry.begin(2) && retry.begin(4) && retry.begin(8) && !retry.begin(20))
+  var restart = Session(skipping: true)
+  precondition(!restart.update(true, 0) && !restart.update(false, 1))
+  precondition(!restart.update(nil, 18) && !restart.update(true, 20) && restart.bypass)
+  precondition(!restart.update(false, 21) && !restart.update(false, 36) && !restart.bypass)
+  precondition(restart.update(true, 37))
   var s = Session()
   precondition(matches("remoting_me2me_host", "Remoting session is active"))
   precondition(!matches("another", "Remoting session is active"))
@@ -152,10 +214,19 @@ if args.contains("--test") {
 }
 if args.contains("--status") {
   print("API available:", symbol != nil, "remote:", remote() as Any, "delay:", delay())
+  print(
+    "Active displays:", activeIDs()?.count.description ?? "unknown", "Saved pair:",
+    prefs.string(forKey: "keep") != nil)
+  let pid = Int32(prefs.integer(forKey: "monitorPID"))
+  if pid > 0 && kill(pid, 0) == 0 {
+    print("Monitor (last reported):", prefs.string(forKey: "monitorState") ?? "unknown")
+  } else {
+    print("Monitor status unavailable")
+  }
   if let p = pair() {
     print("Keep:", label(p.main), "Suspend:", label(p.other), "Enabled:", p.selected)
   } else {
-    print("No eligible display pair")
+    print("Two active extended displays: no")
   }
   exit(0)
 }
@@ -165,28 +236,36 @@ if args.contains("--enable-current-pair") {
   print("Keep:", label(p.main), "Suspend:", label(p.other))
   exit(prefs.synchronize() ? 0 : 1)
 }
-guard args.count == 1 else { exit(2) }
+
 final class Monitor: NSObject, NSMenuDelegate {
   let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-  var session = Session()
+  var session = Session(skipping: prefs.bool(forKey: "skipSession"))
   var disabled: Pair?
-  var attempted = false
+  var attempts = Attempts()
+  var restoring: Pair?
   var deadline: Double?
   var timer: Timer?
   var status = ""
   var shown: Pair?
+  var windowPair: Pair?
+  var panel: NSWindow?
+  let model = DashboardModel()
   override init() {
     super.init()
-    item.button?.image = NSImage(
-      systemSymbolName: "display.2", accessibilityDescription: "RemoteDisplaySwitch")
-    let menu = NSMenu()
-    menu.delegate = self
-    item.menu = menu
-    let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
-    timer = t
-    RunLoop.main.add(t, forMode: .common)
-    report("Monitor started")
-    tick()
+    #if !MENU_TEST
+      prefs.set(Int(getpid()), forKey: "monitorPID")
+      prefs.removeObject(forKey: "monitorState")
+      item.button?.image = NSImage(
+        systemSymbolName: "display.2", accessibilityDescription: "RemoteDisplaySwitch")
+      let menu = NSMenu()
+      menu.delegate = self
+      item.menu = menu
+      let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
+      timer = t
+      RunLoop.main.add(t, forMode: .common)
+      report("Monitor started")
+      tick()
+    #endif
   }
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
@@ -194,9 +273,13 @@ final class Monitor: NSObject, NSMenuDelegate {
       let row = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
       row.target = self
     }
+    add(tr("Show window…", "顯示視窗…"), #selector(openWindow))
     add(status)
     menu.addItem(.separator())
-    shown = pair()
+    #if !MENU_TEST
+      shown = pair()
+    #endif
+    let saved = prefs.string(forKey: "keep") != nil
     if let p = disabled ?? shown {
       add(tr("Keep main · ", "保留主螢幕 · ") + label(p.main))
       add(
@@ -204,13 +287,19 @@ final class Monitor: NSObject, NSMenuDelegate {
           + (disabled == nil
             ? label(p.other) : prefs.string(forKey: "otherName") ?? tr("Secondary", "副螢幕")))
       if disabled == nil && !p.selected && symbol != nil && deadline == nil {
-        add(tr("Enable for this pair", "啟用呢組螢幕"), #selector(enable))
+        add(
+          saved
+            ? tr("Replace saved pair with these displays", "以目前的螢幕取代已儲存的組合")
+            : tr("Enable for this pair", "啟用此螢幕組合"), #selector(enable))
       }
     } else {
-      add(tr("Connect two unmirrored displays", "請接駁兩個非鏡像螢幕"))
+      add(tr("Connect two unmirrored displays", "請連接兩個螢幕並關閉鏡像顯示"))
     }
-    if prefs.string(forKey: "keep") != nil {
-      add(tr("Disable automatic switching", "關閉自動切換"), #selector(disable))
+    if saved {
+      add(
+        (disabled ?? shown)?.selected == true
+          ? tr("Disable automatic switching", "關閉自動切換") : tr("Forget saved pair", "移除已儲存的螢幕組合"),
+        #selector(disable))
     }
     let choice = NSMenuItem(
       title: tr("Restore delay", "恢復延遲") + " · \(delay()) s", action: nil, keyEquivalent: "")
@@ -238,14 +327,18 @@ final class Monitor: NSObject, NSMenuDelegate {
     menu.addItem(languages)
     menu.addItem(.separator())
     add(
-      tr("Restore and skip this session", "恢復雙螢幕，今次連線暫停切換"),
+      tr("Restore and skip this session", "恢復雙螢幕並略過本次連線"),
       session.inSession ? #selector(restoreNow) : nil)
     add(tr("Open Displays settings…", "開啟顯示器設定…"), #selector(settings))
   }
   @objc func selectLanguage(_ sender: NSMenuItem) {
     guard let raw = sender.representedObject as? String, let language = Language(rawValue: raw)
     else { return }
+    setLanguage(language)
+  }
+  func setLanguage(_ language: Language) {
     prefs.set(language.rawValue, forKey: "language")
+    configureCommands()
     refreshStatus(remote())
   }
   @objc func settings() {
@@ -253,13 +346,17 @@ final class Monitor: NSObject, NSMenuDelegate {
       NSWorkspace.shared.open(url)
     }
   }
-  @objc func change(_ sender: NSMenuItem) { prefs.set(sender.tag, forKey: "delay") }
+  @objc func change(_ sender: NSMenuItem) { setDelay(sender.tag) }
+  func setDelay(_ d: Int) {
+    prefs.set(d, forKey: "delay")
+    refreshStatus(remote())
+  }
   @objc func enable() {
     guard let p = pair(), shown?.keep == p.keep, shown?.hide == p.hide, disabled == nil else {
       return
     }
     p.save()
-    attempted = false
+    attempts = Attempts()
     tick()
   }
   @objc func disable() {
@@ -268,41 +365,54 @@ final class Monitor: NSObject, NSMenuDelegate {
     tick()
   }
   @objc func restoreNow() {
-    session.bypass = true
+    persistSkip()
     restore()
     tick()
+  }
+  func persistSkip() {
+    session.bypass = true
+    session.confirmedOff = nil
+    prefs.set(true, forKey: "skipSession")
+    if !prefs.synchronize() { report("Could not persist session override") }
+  }
+  func fallback() -> Never {
+    persistSkip()
+    report("Restoration unverified. Reverting app configuration and pausing switching.")
+    exit(1)
   }
   func restore() {
     guard let p = disabled else { return }
     if CGDisplayIsActive(p.other) == 0 {
-      if let current = key(p.other), current != p.hide { exit(0) }
+      if let current = key(p.other), current != p.hide { fallback() }
       guard toggle(p.other, true) else {
-        report("Reverting via process exit")
-        exit(0)
+        fallback()
       }
     }
     report("Restore requested")
+    restoring = p
     disabled = nil
     deadline = ProcessInfo.processInfo.systemUptime + 6
   }
   func tick() {
     let now = ProcessInfo.processInfo.systemUptime
     let active = remote()
+    let wasSkipping = session.bypass
     let wanted = session.update(active, now, grace: Double(delay()))
+    if wasSkipping && !session.bypass {
+      prefs.removeObject(forKey: "skipSession")
+      prefs.synchronize()
+    }
     if let until = deadline, now >= until {
       deadline = nil
-      if pair() == nil {
-        report("Check configuration after restore")
-        exit(0)
-      }
+      guard restoring?.restored(by: pair()) == true else { fallback() }
+      restoring = nil
       report("Dual displays verified")
     }
     if let p = disabled {
       if !wanted || !p.selected || key(CGMainDisplayID()) != p.keep { restore() }
-    } else if active == true && wanted && !attempted && deadline == nil && symbol != nil,
-      let p = pair(), p.selected
+    } else if active == true && wanted && deadline == nil && symbol != nil,
+      let p = pair(), p.selected, attempts.begin(now)
     {
-      attempted = true
       prefs.set(label(p.other), forKey: "otherName")
       if toggle(p.other, false) {
         disabled = p
@@ -311,7 +421,7 @@ final class Monitor: NSObject, NSMenuDelegate {
         report("Switch failed")
       }
     }
-    if !session.inSession { attempted = false }
+    if !session.inSession { attempts = Attempts() }
     refreshStatus(active)
   }
   func refreshStatus(_ active: Bool?) {
@@ -320,26 +430,88 @@ final class Monitor: NSObject, NSMenuDelegate {
     } else if deadline != nil {
       status = tr("Restoring displays", "恢復雙螢幕中")
     } else if session.bypass {
-      status = tr("Skipping this session", "今次連線已暫停切換")
+      status = tr("Skipping this session", "本次連線已暫停切換")
     } else if let p = disabled {
       status =
         active != true
         ? tr("Waiting to restore", "等候恢復雙螢幕")
         : CGDisplayIsActive(p.other) == 0
-          ? tr("Remote · Main only", "遠端連線中 · 只用主螢幕") : tr("Check secondary display", "請檢查副螢幕")
+          ? tr("Remote · Main only", "遠端連線中 · 僅使用主螢幕") : tr("Check secondary display", "請檢查副螢幕")
     } else if active == nil {
       status = tr("Session status unavailable", "未能讀取連線狀態")
     } else if pair()?.selected != true {
-      status = tr("Automatic switching inactive", "呢組螢幕未啟用自動切換")
-    } else if attempted && active == true {
+      status = tr("Automatic switching inactive", "此螢幕組合未啟用自動切換")
+    } else if attempts.count > 0 && attempts.count < 3 && active == true {
+      status = tr("Switch failed · Retrying", "切換失敗 · 正在重試")
+    } else if attempts.count >= 3 && active == true {
       status = tr("Check display configuration", "請檢查螢幕設定")
     } else {
       status = tr("Ready · Waiting for Chrome Remote Desktop", "已啟用 · 等候 Chrome 遠端連線")
     }
-    item.button?.toolTip = status
+    updateWindow(active)
+    if item.button?.toolTip != status {
+      item.button?.toolTip = status
+      prefs.set(status, forKey: "monitorState")
+    }
   }
 }
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
+#if MENU_TEST
+  app.setActivationPolicy(.accessory)
+#else
+  if let id = Bundle.main.bundleIdentifier,
+    NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: {
+      $0.processIdentifier != getpid() && !$0.isTerminated
+    }) != nil
+  {
+    if !args.contains("--background") {
+      DistributedNotificationCenter.default().postNotificationName(
+        Notification.Name(suite + ".show"), object: nil, userInfo: nil, deliverImmediately: true)
+    }
+    exit(0)
+  }
+  app.setActivationPolicy(.regular)
+#endif
 let monitor = Monitor()
-app.run()
+#if MENU_TEST
+  defer { prefs.removePersistentDomain(forName: suite) }
+  let menu = NSMenu()
+  monitor.shown = Pair(main: 1, other: 2, keep: "A", hide: "B")
+  monitor.menuNeedsUpdate(menu)
+  for (index, title, expected) in [
+    (1, "Language", "Open Displays settings…"), (2, "語言 · Language", "開啟顯示器設定…"),
+  ] {
+    let sub = menu.items.compactMap { $0.submenu }.first {
+      $0.items.contains { $0.title == "English" }
+    }!
+    monitor.selectLanguage(sub.items[index])
+    monitor.menuNeedsUpdate(menu)
+    precondition(menu.item(withTitle: title)?.submenu?.items[index].state == .on)
+    precondition(menu.items.last?.title == expected)
+    precondition(
+      UserDefaults(suiteName: suite)?.string(forKey: "language")
+        == Language.allCases[index].rawValue)
+  }
+  prefs.set("english", forKey: "language")
+  monitor.shown?.save()
+  monitor.menuNeedsUpdate(menu)
+  precondition(menu.item(withTitle: "Disable automatic switching") != nil)
+  monitor.shown = Pair(main: 1, other: 3, keep: "A", hide: "C")
+  monitor.menuNeedsUpdate(menu)
+  precondition(
+    menu.item(withTitle: "Forget saved pair") != nil
+      && menu.item(withTitle: "Disable automatic switching") == nil)
+  if symbol != nil {
+    precondition(menu.item(withTitle: "Replace saved pair with these displays") != nil)
+  }
+  monitor.persistSkip()
+  let restarted = Monitor()
+  precondition(restarted.session.bypass)
+  print("Menu and restart tests passed")
+#else
+  app.delegate = monitor
+  DistributedNotificationCenter.default().addObserver(
+    forName: Notification.Name(suite + ".show"), object: nil, queue: .main
+  ) { _ in monitor.openWindow() }
+  app.run()
+#endif

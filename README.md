@@ -2,7 +2,7 @@
 
 [繁體中文](#繁體中文) · macOS · Swift · [MIT](LICENSE)
 
-Use just your main Mac display during Chrome Remote Desktop sessions. This menu bar utility suspends the second display, then restores it after you disconnect. A short reconnect within the delay keeps the second display suspended.
+Use just your main Mac display during Chrome Remote Desktop sessions. This native macOS app suspends the second display, then restores it after you disconnect. A short reconnect within the delay keeps the second display suspended.
 
 **Experimental.** Try it locally before relying on it away from home. It uses a private macOS display API and a Chrome power assertion that may change. Window positions may shift. This is display management, not a privacy curtain. The main display stays visible.
 
@@ -19,14 +19,14 @@ cd RemoteDisplaySwitch
 ./install.sh
 ```
 
-The installer compiles the tool, runs tests and starts a per-user LaunchAgent at login. No administrator privileges or third-party display utilities are required.
+The installer builds and locally signs `~/Applications/RemoteDisplaySwitch.app`, runs tests and starts it at login using a per-user LaunchAgent. The build is ad hoc signed and has not been notarized by Apple. Open RemoteDisplaySwitch from Spotlight, Finder or the Dock. Closing the window keeps monitoring active. Quit with ⌘Q to stop until the next launch or login. No administrator privileges or third-party display utilities are required.
 
 ## Configure
 
-Choose **Language → English** or **繁體中文** from the menu bar. If the menu opens in Chinese, look for **語言 · Language → English**. The default follows macOS. Your choice is saved and takes effect the next time you open the menu.
+In the settings window or menu bar, choose **Language → English** or **繁體中文**. If the menu opens in Chinese, look for **語言 · Language → English**. The default follows macOS. Your choice is saved and takes effect the next time you open the menu.
 
 1. Set the display you want to keep as your main display in macOS System Settings → Displays.
-2. Click the two-display icon in the menu bar. Check **Keep main** and **Suspend**, then click **Enable for this pair**. This can switch immediately if a session is active.
+2. Turn on **Automatic switching** in the window after checking the two display names. Alternatively, click the two-display icon in the menu bar. Check **Keep main** and **Suspend**, then click **Enable for this pair**. This can switch immediately if a session is active.
 3. Choose **Restore delay** (0, 5, 15, 30 or 60 seconds). The default is 15 seconds. Detection runs every two seconds and display negotiation can add time.
 
 Only the saved display pair in its selected roles can trigger a switch. Reconfirm if macOS assigns new display IDs or you change your main display. Use **Restore and skip this session** to bring the display back immediately, or **Disable automatic switching** to forget the pair.
@@ -36,7 +36,7 @@ Only the saved display pair in its selected roles can trigger a switch. Reconfir
 Check status before and during a connection. Look for `remote: Optional(true)` while connected. If detection fails, report your macOS and Chrome Remote Desktop versions without posting personal logs.
 
 ```sh
-"$HOME/Library/Application Support/RemoteDisplaySwitch/RemoteDisplaySwitch" --status
+"$HOME/Applications/RemoteDisplaySwitch.app/Contents/MacOS/RemoteDisplaySwitch" --status
 ```
 
 To update, run `git pull --ff-only` and `./install.sh` from the checkout while disconnected. To remove, run `./uninstall.sh`. This stops the agent and removes the executable and launch configuration. Local preferences and events.log remain. To forget the pair, disable switching before removal. If a display stays dark, stop the agent and reconnect the cable.
@@ -45,17 +45,26 @@ To update, run `git pull --ff-only` and `./install.sh` from the checkout while d
 
 IOKit reports a power assertion named `Remoting session is active` from a process whose name begins with `remoting_me2me_`. This heuristic can miss sessions or match another local process. The tool uses SkyLight's private `CGSConfigureDisplayEnabled` with an app-lifetime configuration. If the symbol is missing, switching stays off. It does not capture screens or send data over the network. Display identifiers and settings stay in local preferences.
 
-For logic tests without installing or switching displays, compile with `swiftc main.swift -o RemoteDisplaySwitch` and run `./RemoteDisplaySwitch --test`.
+For logic tests without installing or switching displays, compile with `swiftc main.swift Window.swift -o RemoteDisplaySwitch` and run `./RemoteDisplaySwitch --test`.
+
+Run `swiftc -D MENU_TEST main.swift Window.swift -o RemoteDisplaySwitch && ./RemoteDisplaySwitch` in a graphical session to test menus and restart preferences in an isolated domain. Run `./test-lifecycle.sh` to test rollback and removal with a temporary home and mock service manager.
 
 ## 繁體中文
 
-用 Chrome 遠端桌面連入 Mac 時，自動暫停副螢幕，保留主螢幕。斷線後預設等 15 秒再恢復，期間重連會取消倒數。主螢幕喺現場仍然睇到，視窗位置亦可能改變。
+透過 Chrome 遠端桌面連接 Mac 時，RemoteDisplaySwitch 會保留主螢幕，暫停副螢幕。偵測到連線中斷後，程式預設等待 15 秒再恢復雙螢幕。如果期間重新連線，程式會取消倒數。現場仍可看見主螢幕的內容，視窗位置可能會改變。
 
-撳選單列圖示，喺「語言 · Language」揀 English、繁體中文或者跟隨系統語言。重新打開選單就會見到新語言，唔使重啟。
+### 安裝與設定
 
-1. 準備兩個延伸顯示器，喺 macOS「系統設定 → 顯示器」將想保留嗰個設為主螢幕。
-2. 按上面 Install 步驟下載同安裝。程式會喺登入後自動啟動，首次安裝預設關閉切換。
-3. 撳選單列嘅雙螢幕圖示，核對「保留主螢幕」同「暫停」，再揀「啟用呢組螢幕」。可設定等 0、5、15、30 或 60 秒先恢復。
-4. 想即刻開返副屏，可以揀「恢復雙螢幕，今次連線暫停切換」。想移除就喺專案目錄執行 `./uninstall.sh`。
+1. 請先安裝 Apple 命令列工具，然後依照上方 [Install](#install) 的指示執行安裝指令。程式會安裝至 `~/Applications/RemoteDisplaySwitch.app`，並在登入時自動啟動。
+2. 在 macOS「系統設定 → 顯示器」中，將兩個螢幕設為延伸顯示，並將要保留的螢幕設為主螢幕。
+3. 從 Spotlight、Finder 或 Dock 開啟 RemoteDisplaySwitch。核對兩個螢幕的名稱後，開啟「自動切換」。如果已建立遠端連線，副螢幕可能會立即暫停。
+4. 在「恢復延遲」中選擇 0、5、15、30 或 60 秒。程式每兩秒檢查一次連線狀態，螢幕恢復顯示可能需要額外時間。
+5. 在「語言」中選擇 English、繁體中文或跟隨系統語言。關閉視窗後仍會繼續偵測。如要停止，請按 ⌘Q 結束應用程式。
 
-呢個係實驗版本，使用 macOS 非公開介面。已喺 Apple silicon、macOS 26.7 用模擬訊號測試，實際遠端連線仍待驗證。建議出門前先喺本機試一次。萬一副屏無法恢復，可移除程式再重新插拔副屏訊號線。
+### 恢復與移除
+
+選擇「恢復雙螢幕並略過本次連線」可立即恢復副螢幕。即使程式重新啟動，仍會保留此選擇，直到確認連線中斷。更換螢幕後，請核對新組合，再選擇是否取代已儲存的組合。
+
+更新前請先中斷遠端連線，在專案目錄執行 `git pull --ff-only` 及 `./install.sh`。如要移除，請執行 `./uninstall.sh`。移除後會保留偏好設定和事件記錄，重新安裝時會沿用原有設定。如需清除已儲存的螢幕組合，請先關閉自動切換。若副螢幕未能恢復，請結束程式並重新連接副螢幕的訊號線。
+
+此實驗版本採用 macOS 非公開介面，並透過 Chrome 的電源管理訊號判斷連線狀態。已在 Apple silicon 和 macOS 26.7 上使用模擬訊號測試，實際遠端連線仍待驗證。建議先在本機測試，再於外出時使用。程式不會擷取螢幕內容或透過網絡傳送資料。
