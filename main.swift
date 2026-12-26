@@ -96,6 +96,25 @@ struct Session {
 }
 func report(_ s: String) { fputs("\(Date()) \(s)\n", stderr) }
 let args = CommandLine.arguments
+enum Language: String, CaseIterable {
+  case system, english, traditionalChinese
+  static var current: Language {
+    Language(rawValue: prefs.string(forKey: "language") ?? "") ?? .system
+  }
+  func usesChinese(_ locale: String) -> Bool {
+    self == .traditionalChinese || (self == .system && locale.hasPrefix("zh"))
+  }
+  var title: String {
+    switch self {
+    case .system: return tr("Use System Language", "跟隨系統語言")
+    case .english: return "English"
+    case .traditionalChinese: return "繁體中文"
+    }
+  }
+}
+func tr(_ en: String, _ tc: String) -> String {
+  Language.current.usesChinese(Locale.preferredLanguages.first ?? "en") ? tc : en
+}
 if args.contains("--test") {
   var s = Session()
   precondition(matches("remoting_me2me_host", "Remoting session is active"))
@@ -124,6 +143,10 @@ if args.contains("--test") {
   precondition(eligible([1, 2], 3, false) == nil)
   precondition(s.update(true, 58))
   precondition(!s.update(false, 59, grace: 0))
+  precondition(!Language.english.usesChinese("zh-HK"))
+  precondition(Language.traditionalChinese.usesChinese("en-US"))
+  precondition(Language.system.usesChinese("zh-TW"))
+  precondition(!Language.system.usesChinese("en-GB"))
   print("Tests passed")
   exit(0)
 }
@@ -143,8 +166,6 @@ if args.contains("--enable-current-pair") {
   exit(prefs.synchronize() ? 0 : 1)
 }
 guard args.count == 1 else { exit(2) }
-let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
-func tr(_ en: String, _ tc: String) -> String { zh ? tc : en }
 final class Monitor: NSObject, NSMenuDelegate {
   let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   var session = Session()
@@ -180,7 +201,8 @@ final class Monitor: NSObject, NSMenuDelegate {
       add(tr("Keep main · ", "保留主螢幕 · ") + label(p.main))
       add(
         tr("Suspend · ", "暫停 · ")
-          + (disabled == nil ? label(p.other) : prefs.string(forKey: "otherName") ?? "Secondary"))
+          + (disabled == nil
+            ? label(p.other) : prefs.string(forKey: "otherName") ?? tr("Secondary", "副螢幕")))
       if disabled == nil && !p.selected && symbol != nil && deadline == nil {
         add(tr("Enable for this pair", "啟用呢組螢幕"), #selector(enable))
       }
@@ -202,11 +224,29 @@ final class Monitor: NSObject, NSMenuDelegate {
     }
     choice.submenu = sub
     menu.addItem(choice)
+    let languages = NSMenuItem(
+      title: tr("Language", "語言 · Language"), action: nil, keyEquivalent: "")
+    let options = NSMenu()
+    for language in Language.allCases {
+      let row = options.addItem(
+        withTitle: language.title, action: #selector(selectLanguage(_:)), keyEquivalent: "")
+      row.target = self
+      row.representedObject = language.rawValue
+      row.state = language == Language.current ? .on : .off
+    }
+    languages.submenu = options
+    menu.addItem(languages)
     menu.addItem(.separator())
     add(
       tr("Restore and skip this session", "恢復雙螢幕，今次連線暫停切換"),
       session.inSession ? #selector(restoreNow) : nil)
     add(tr("Open Displays settings…", "開啟顯示器設定…"), #selector(settings))
+  }
+  @objc func selectLanguage(_ sender: NSMenuItem) {
+    guard let raw = sender.representedObject as? String, let language = Language(rawValue: raw)
+    else { return }
+    prefs.set(language.rawValue, forKey: "language")
+    refreshStatus(remote())
   }
   @objc func settings() {
     if let url = URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension") {
@@ -272,6 +312,9 @@ final class Monitor: NSObject, NSMenuDelegate {
       }
     }
     if !session.inSession { attempted = false }
+    refreshStatus(active)
+  }
+  func refreshStatus(_ active: Bool?) {
     if symbol == nil {
       status = tr("Display API unavailable", "顯示器介面不可用")
     } else if deadline != nil {

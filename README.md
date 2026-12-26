@@ -23,6 +23,8 @@ The installer compiles the tool, runs tests and starts a per-user LaunchAgent at
 
 ## Configure
 
+Choose **Language → English** or **繁體中文** from the menu bar. If the menu opens in Chinese, look for **語言 · Language → English**. The default follows macOS. Your choice is saved and takes effect the next time you open the menu.
+
 1. Set the display you want to keep as your main display in macOS System Settings → Displays.
 2. Click the two-display icon in the menu bar. Check **Keep main** and **Suspend**, then click **Enable for this pair**. This can switch immediately if a session is active.
 3. Choose **Restore delay** (0, 5, 15, 30 or 60 seconds). The default is 15 seconds. Detection runs every two seconds and display negotiation can add time.
@@ -48,6 +50,8 @@ For logic tests without installing or switching displays, compile with `swiftc m
 ## 繁體中文
 
 用 Chrome 遠端桌面連入 Mac 時，自動暫停副螢幕，保留主螢幕。斷線後預設等 15 秒再恢復，期間重連會取消倒數。主螢幕喺現場仍然睇到，視窗位置亦可能改變。
+
+撳選單列圖示，喺「語言 · Language」揀 English、繁體中文或者跟隨系統語言。重新打開選單就會見到新語言，唔使重啟。
 
 1. 準備兩個延伸顯示器，喺 macOS「系統設定 → 顯示器」將想保留嗰個設為主螢幕。
 2. 按上面 Install 步驟下載同安裝。程式會喺登入後自動啟動，首次安裝預設關閉切換。
